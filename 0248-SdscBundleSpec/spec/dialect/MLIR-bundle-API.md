@@ -171,6 +171,7 @@ means by which a frontend compiler communicates with the Spyre backend.
 |---|---|
 | [`sdscbundle.sdsc_execute`](#sdscbundlesdsc_execute) | Instantiates and executes one SDSC JSON operation. |
 | [`sdscbundle.device_mem_allocate`](#sdscbundledevice_mem_allocate) | Allocates a contiguous device memory buffer for intermediate or scratch tensors. |
+| [`sdscbundle.load_value_at_address`](#sdscbundleload_value_at_address) | Reads a value from device memory at run time, for use as a loop upper bound. |
 | [`sdscbundle.input_arg_extract`](#sdscbundleinput_arg_extract) | Extracts a named field (`value`, `granularity`, or `max_value`) from a `!sdscbundle.input_arg<index>` bundle parameter. |
 
 **Supporting MLIR operations (permitted use within SDSC Bundles):**
@@ -201,7 +202,8 @@ provided as operands.
 ```mlir
 sdscbundle.sdsc_execute (%operand1, %operand2, ...) {
   sdsc_filename = "path/to/sdsc.json",
-  symbol_ids = [id1, id2, ...]
+  symbol_ids = [id1, id2, ...],
+  lx_free_ranges = [[start1, end1], [start2, end2], ...]
 }
 ```
 
@@ -225,6 +227,9 @@ sdscbundle.sdsc_execute (%operand1, %operand2, ...) {
   positionally to one operand and corresponds to a symbolic start address or
   size inside the JSON.
 
+- **lx_free_ranges** (OPTIONAL): `array<array<int>>` — the parts of LX the
+  backend MAY use while this SDSC executes. See [Free LX](#free-lx) below.
+
 **Returns:** None.
 
 **Constraints:**
@@ -235,6 +240,10 @@ sdscbundle.sdsc_execute (%operand1, %operand2, ...) {
   value to that symbol). Inside an `scf.for` loop body, symbol IDs MAY be
   reused across iterations — the loop iterator provides per-iteration
   uniqueness.
+- Each `lx_free_ranges` entry MUST be a `[start, end]` pair of byte offsets into
+  LX, with `start` included and `end` excluded, and `0 <= start < end`. Each
+  range MUST start at or after the end of the one before it, so the ranges are
+  sorted and do not overlap. They MUST lie within the LX capacity.
 
 **Examples:**
 
@@ -286,6 +295,31 @@ module {
   }
 }
 ```
+
+#### Free LX
+
+The frontend and the backend share each core's LX. The frontend places the LX
+tensors of its SDSCs; the backend uses the rest of LX for the buffers it plans
+while compiling each SDSC. `lx_free_ranges` tells the backend which part of LX
+is free for that use while a given SDSC executes:
+
+```mlir
+sdscbundle.sdsc_execute (%A_start_address) {
+  sdsc_filename="sdscA.json",
+  symbol_ids=[-1],
+  lx_free_ranges=[[0, 262144], [1625344, 2031616]]
+}
+```
+
+- The same ranges apply to every core.
+- Everything outside the free ranges belongs to the frontend. It MUST hold every
+  frontend tensor that is live in LX while the SDSC executes, including tensors
+  the SDSC itself does not access but that a later SDSC reads. The LX tensors
+  placed in the SDSC MUST NOT overlap any free range.
+- The backend allocates LX in whole sticks (128 bytes), so it only uses the
+  whole sticks inside each range. Ranges aligned to 128 bytes lose nothing.
+- Without `lx_free_ranges`, the top 20% of LX is free by default, and the
+  frontend owns everything below it.
 
 ---
 
@@ -369,6 +403,66 @@ sdscbundle.sdsc_execute (%arg_0, %addr_0)                  {sdsc_filename="sdsc_
 sdscbundle.sdsc_execute (%arg_1, %addr_16384)              {sdsc_filename="sdsc_1.json", symbol_ids=[-3, -4]}
 sdscbundle.sdsc_execute (%addr_0, %addr_16384, %addr_32768){sdsc_filename="sdsc_2.json", symbol_ids=[-5, -6, -7]}
 sdscbundle.sdsc_execute (%addr_32768, %addr_49152, %arg_2) {sdsc_filename="sdsc_3.json", symbol_ids=[-8, -9, -10]}
+```
+
+---
+
+### sdscbundle.load_value_at_address
+
+**Description:**
+
+Reads a value from device memory that is only known at run time, for example
+because an earlier SDSC in the bundle writes it to a tensor. Its intended use is
+as the upper bound of an [`scf.for`](#scffor), so that a loop runs as many
+iterations as that value says.
+
+**Syntax:**
+
+```mlir
+%result = sdscbundle.load_value_at_address %address {granularity = N, max_value = M} : index
+```
+
+**Operands:**
+
+- **%address** (REQUIRED): `index` — the byte address to read from, in the same
+  address space as the start addresses used inside the SDSC JSON. Typically an
+  address inside a buffer from
+  [`sdscbundle.device_mem_allocate`](#sdscbundledevice_mem_allocate) that an
+  earlier `sdscbundle.sdsc_execute` in the bundle writes to. The value can also
+  be written before the bundle runs, at an address the bundle receives as an
+  input argument.
+
+**Attributes:**
+
+- **max_value** (OPTIONAL): `int` — the largest value that can be stored at the
+  address. When the result is a loop bound, the backend plans for this many
+  iterations.
+- **granularity** (OPTIONAL): `int` — the value is a multiple of it. It
+  describes the value, but is not used to compile the loop, nor checked at run
+  time.
+
+**Returns:** A single `index` SSA value — the value stored at the address. The
+value MUST be stored as FP32, the only format allowed, and MUST hold an integer.
+
+**Constraints:**
+
+- `max_value` and `granularity`, when given, MUST be positive.
+- `granularity` MUST NOT be given without `max_value`.
+- When the result is a loop bound, see [`scf.for`](#scffor) for how the loop
+  behaves.
+
+**Example:**
+
+```mlir
+%pool = sdscbundle.device_mem_allocate 4194304 bytes : index
+%offset = arith.constant 2097152 : index
+%count_addr = arith.addi %pool, %offset : index
+// an earlier sdscbundle.sdsc_execute writes the loop count at %count_addr
+...
+%loop_cnt = sdscbundle.load_value_at_address %count_addr {granularity = 1, max_value = 16} : index
+scf.for %i = %c0 to %loop_cnt step %c1 {
+  ...
+}
 ```
 
 ---
@@ -503,9 +597,19 @@ scf.for %iterator = %lower_bound to %upper_bound step %step {
 
 **Constraints:**
 
-- The lower bound, upper bound, and step of every `scf.for` loop MUST all be
-  resolvable to compile-time constants (via constant folding). No symbolic or
-  runtime loop bounds are supported in any loop kind, including parametric loops.
+- The lower bound and the step MUST be resolvable to compile-time constants
+  (via constant folding).
+- The upper bound MUST be one of:
+  - a compile-time constant;
+  - a bundle input argument of type `!sdscbundle.input_arg` with a `max_value`,
+    unwrapped with
+    [`sdscbundle.input_arg_extract value`](#sdscbundleinput_arg_extract).
+    `max_value` is the largest value the argument can take, and `granularity`,
+    if given, a value it is a multiple of;
+  - the result of
+    [`sdscbundle.load_value_at_address`](#sdscbundleload_value_at_address),
+    used as is, with a `max_value`. See [Loaded upper bounds](#loaded-upper-bounds)
+    below.
 - Loop-carried variables are not supported. The induction variable is available
   throughout the loop body and is typically used as an operand to `affine.apply`
   or `arith.addi` to compute per-iteration addresses.
@@ -526,6 +630,36 @@ scf.for %i = %c0 to %c8 step %c1 {
   }
 }
 ```
+
+**Example — upper bound from a bundle input argument:**
+
+```mlir
+func.func @sdsc_bundle(%n_arg: !sdscbundle.input_arg<index, granularity = 1, max_value = 4>) {
+  %n = sdscbundle.input_arg_extract value from %n_arg
+         : !sdscbundle.input_arg<index, granularity = 1, max_value = 4> -> index
+  scf.for %i = %c0 to %n step %c1 {
+    ...
+  }
+}
+```
+
+#### Loaded upper bounds
+
+When the upper bound is read with `sdscbundle.load_value_at_address`, the loop
+count is known only at run time, for example one an earlier SDSC of the bundle
+computes. The value can also be written by an SDSC inside the loop it bounds:
+what an iteration writes decides whether the next one runs, so a loop can stop
+as soon as a value it computes says so, and the bound is not fixed for the whole
+loop. The loop reads the value and decides at the end of each iteration whether
+to go round again, so:
+
+- The loop always runs at least one iteration, also when the value read would
+  give none: the bound has to be above the lower bound.
+- A value above `max_value` stops the loop after the iterations `max_value`
+  allows.
+- A value that is not a multiple of the step rounds up: the loop runs until the
+  next value of the iterator reaches it, as `scf.for` does. For example, 600 with
+  step 512 runs two iterations.
 
 ---
 
@@ -714,6 +848,11 @@ errors before the bundle is processed:
 - The number of operands to `sdscbundle.sdsc_execute` MUST equal the
   length of `symbol_ids`.
 - `sdscbundle.device_mem_allocate`: `size` MUST be a positive integer.
+- `sdscbundle.load_value_at_address`: `max_value` and `granularity` MUST be
+  positive when given, and `granularity` MUST NOT be given without `max_value`.
+- `sdscbundle.sdsc_execute`: each `lx_free_ranges` entry MUST be a
+  `[start, end]` pair with `0 <= start < end`, starting at or after the end of
+  the range before it.
 - `sdscbundle.input_arg_extract`: the source operand MUST be a
   `func.func` block argument of type `!sdscbundle.input_arg<index>`.
   `granularity` and `max_value` MUST NOT be extracted unless those
@@ -727,9 +866,11 @@ The following are enforced by the backend pipeline after structural
 verification passes. Violations result in a backend error during
 compilation:
 
-- All `scf.for` bounds (lower, upper, and step) MUST be resolvable to
-  compile-time constants. No symbolic or runtime loop bounds are
-  supported.
+- The lower bound and step of every `scf.for` MUST be resolvable to
+  compile-time constants. The upper bound MUST be a constant, an
+  `input_arg` with a `max_value`, or the unmodified result of
+  `sdscbundle.load_value_at_address` with a `max_value`; see
+  [`scf.for`](#scffor).
 - Symbol IDs MUST be unique across the entire bundle — the same ID
   MUST NOT appear in two different `sdscbundle.sdsc_execute` calls unless
   both supply the same value. Inside an `scf.for` loop body, the same
@@ -737,6 +878,8 @@ compilation:
   per-iteration uniqueness.
 - `sdsc_filename` paths MUST resolve relative to the `.mlir` file
   location.
+- The LX tensors placed in an SDSC MUST NOT overlap its `lx_free_ranges`
+  (or, without them, the backend's default share at the top of LX).
 
 ---
 

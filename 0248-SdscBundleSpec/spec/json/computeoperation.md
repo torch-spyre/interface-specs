@@ -55,6 +55,7 @@ All four required fields MUST be present. No additional properties are allowed.
 |---|---|---|---|---|
 | `dataFormat_` | string | No | — | Data format for this operation (e.g. `"SEN169_FP16"`). |
 | `fidelity_` | string | No | `"regular"` or `"fast"` | Computation fidelity level. `"regular"` = standard precision; `"fast"` = reduced-precision fast path. |
+| `scanDim_` | string | Only for the scan operations `non_zero_pos_to_idx`, `cumsum`, `cumprod`, `cummax` and `cummin` | A dimension name (e.g. `"in"`), no trailing underscore | For a scan operation, the dimension the scan walks along: each output depends on the inputs before it in that dimension. MUST be omitted for every other operation. |
 
 **Note on field naming:** `exUnit`, `inputLabeledDs`, `outputLabeledDs`, `indirectAccessIndexLabeledDs`,
 and `interimLabeledDs` lack the trailing underscore used by most other fields. The serialized keys
@@ -105,15 +106,17 @@ The `opFuncName` value MUST be one of the strings in the table below.
 | Broadcast | `ADD` | `"add"` | SEN169_FP16 or FP32 | | Broadcast supported on any number of dimensions and on one or both inputs |
 | | `BATCHNORM_FWD` | `"batchnormfwd"` | SEN169_FP16 or FP32 | | |
 | | `BIASADD` | `"biasadd"` | SEN169_FP16 or FP32 | | |
-| | `EQUAL` | `"equal"` | SEN169_FP16 or FP32 | | |
+| | `EQUAL` | `"equal"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
 | | `FNMS` | `"fnms"` | SEN169_FP16 or FP32 | | |
-| | `GREATEREQUAL` | `"greaterequal"` | SEN169_FP16 or FP32 | | |
+| | `GREATEREQUAL` | `"greaterequal"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
+| | `GREATERTHAN` | `"greaterthan"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
 | | `LAYERNORM_NORM` | `"layernormnorm"` | SEN169_FP16 or FP32 | | |
-| | `LESSEREQUAL` | `"lesserequal"` | SEN169_FP16 or FP32 | | |
+| | `LESSEREQUAL` | `"lesserequal"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
+| | `LESSERTHAN` | `"lesserthan"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
 | | `MAXIMUM` | `"maximum"` | SEN169_FP16 or FP32 | | |
 | | `MINIMUM` | `"minimum"` | SEN169_FP16 or FP32 | | |
 | | `MUL` | `"mul"` | SEN169_FP16 or FP32 | | |
-| | `NOTEQUAL` | `"notequal"` | SEN169_FP16 or FP32 | | |
+| | `NOTEQUAL` | `"notequal"` | SEN169_FP16 or FP32 | | 1 where the comparison holds, 0 elsewhere. |
 | | `REALDIV` | `"realdiv"` | SEN169_FP16 or FP32 | | |
 | | `REVSUB` | `"revsub"` | SEN169_FP16 or FP32 | | |
 | | `SUB` | `"sub"` | SEN169_FP16 or FP32 | | |
@@ -154,12 +157,20 @@ The `opFuncName` value MUST be one of the strings in the table below.
 | | `QUANT_SCALE_PER_TOKEN` | `"quantscalepertoken"` | SEN169_FP16 | | |
 | | `SUM_NONSTICK` | `"sumnonstick"` | SEN169_FP16 or FP32 | | |
 | | `SUM` | `"sum"` | SEN169_FP16 or FP32 | | |
+| | `COUNT_NON_ZERO_ROUND_UP` | `"count_non_zero_round_up"` | SEN169_FP16 or FP32 | `roundup`: the multiple to round up to, a power of two | Counts the non-zero inputs along the reduction dimension and rounds the count up to a multiple of `roundup`. A count of 0 gives `roundup`. |
+| | `COUNT_NON_ZERO_DIV_CEIL` | `"count_non_zero_div_ceil"` | SEN169_FP16 or FP32 | `divisor`: the value to divide by, a power of two | Counts the non-zero inputs along the reduction dimension, divides the count by `divisor` and rounds up. A count of 0 gives 1, so the result is always that of `count_non_zero_round_up` with `roundup` = `divisor`, divided by `divisor`. |
 | Pooling | `AVGPOOL_FWD` | `"avgpoolfwd"` | SEN169_FP16 | `nmap`: reciprocal of kernel size (`1/(kh*kw)`) | |
 | | `AVGPOOL_NMAP_FWD` | `"avgpoolnmapfwd"` | SEN169_FP16 | | |
 | | `MAXPOOL_FWD` | `"maxpoolfwd"` | SEN169_FP16 | | |
-| Scan | `MASK_BY_INDEX` | `"maskbyindex"` | SEN169_FP16 or FP32 | | |
+| Scan | `MASK_BY_INDEX` | `"maskbyindex"` | SEN169_FP16 or FP32 | `maskval`: the value written to the masked elements | With two inputs (values and indices) and one output, writes `maskval` at the given indices and keeps the values everywhere else. To mask out elements for a following top-k, use -inf. |
 | | `TOPK_INDEX` | `"topkindex"` | SEN169_FP16 or FP32 | | |
 | | `TOPK_VALUE` | `"topkvalue"` | SEN169_FP16 or FP32 | | |
+| | `KEEP_BY_INDEX` | `"keepbyindex"` | SEN169_FP16 or FP32 | `maskval`: the value written to every element that is not kept | Complement of `maskbyindex`: with the same two inputs (values and indices) and one output, keeps the values at the given indices and writes `maskval` everywhere else. |
+| | `NON_ZERO_POS_TO_IDX` | `"non_zero_pos_to_idx"` | SEN169_FP16 or FP32 | `padval`: the value written for a zero input, usually the size of the scan dimension | Output has the shape and format of the input. Along `scanDim_`, a counter starts at 0: each non-zero input gets the value of the counter, which then increments, and each zero input gets `padval`. |
+| | `CUMSUM` | `"cumsum"` | SEN169_FP16 or FP32 | | Output has the shape and format of the input. Along `scanDim_`, each output is the sum of the inputs up to and including it. |
+| | `CUMPROD` | `"cumprod"` | SEN169_FP16 or FP32 | | Output has the shape and format of the input. Along `scanDim_`, each output is the product of the inputs up to and including it. |
+| | `CUMMAX` | `"cummax"` | SEN169_FP16 or FP32 | | Output has the shape and format of the input. Along `scanDim_`, each output is the max of the inputs up to and including it (values only, no indices). |
+| | `CUMMIN` | `"cummin"` | SEN169_FP16 or FP32 | | Output has the shape and format of the input. Along `scanDim_`, each output is the min of the inputs up to and including it (values only, no indices). |
 | Quantization | `CSQ_INT4_WT` | `"csqint4wt"` | Inputs: SEN169_FP16, Output: INT4 | `scaleact`: pre-quantization scale factor; `shiftact`: pre-quantization offset | Apply scale and shift to SEN169_FP16 and quantize to INT4. Pack from 4 input sticks in a different dimension, alternating after every element |
 | | `CSQ_INT4` | `"csqint4"` | Inputs: SEN169_FP16, Output: INT4 | `scaleact`: pre-quantization scale factor; `shiftact`: pre-quantization offset | Apply scale and shift to SEN169_FP16 and quantize to INT4. Alternating every 8 elements, pack from 4 sticks: first 2 in same dimension, then 2 groups across a different dimension |
 | | `CSQ_INT8_CH` | `"csqint8ch"` | Inputs: SEN169_FP16, Output: INT8 | `scaleact`: pre-quantization scale factor; `shiftact`: pre-quantization offset | Apply scale and shift to SEN169_FP16 and quantize to INT8. Pack from 2 input sticks in same dimension, alternating every 8 elements |

@@ -615,6 +615,10 @@
               "type": "string",
               "description": "Computation fidelity.",
               "enum": ["regular", "fast"]
+            },
+            "scanDim_": {
+              "$ref": "#/$defs/PrimaryDim",
+              "description": "The dimension a scan operation (non_zero_pos_to_idx, cumsum, cumprod, cummax, cummin) walks along: each output depends on the inputs before it in that dimension. Absent for every other operation. No trailing underscore."
             }
           }
         },

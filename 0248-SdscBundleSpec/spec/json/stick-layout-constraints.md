@@ -57,6 +57,12 @@ All other precision formats follow BatchMatmul constraints.
 - Same stick layout for input and output
 - **Note:** No non-stick version exists for exx2
 
+**Count Reductions (count_non_zero_round_up/count_non_zero_div_ceil):**
+
+- Follow the non-stick rules: the reduction dimension MUST NOT be in the stick
+- Same stick layout for input and output, with `scale=-1` for the reduction dimension in the output
+- In SEN169_FP16, at most 1023 elements can be reduced, and `roundup` or `divisor` can be at most 1024
+
 ## Unary and Broadcast Operations
 
 **Constraints:**
@@ -72,6 +78,25 @@ All other precision formats follow BatchMatmul constraints.
 - The reduction dimension and k MUST NOT be in the stick
 - Any number of other dimensions can be in the stick
 - The output tensor MUST have the same stick layout as the input tensor for all non-excluded dimensions
+
+**Mask and Keep by Index (maskbyindex/keepbyindex):**
+
+- Neither the scanned dimension of the values nor k, the dimension of the indices, can be in the stick
+- Any number of other dimensions can be in the stick
+- Values and output MUST have the same stick layout
+
+**Non-Zero Position to Index (non_zero_pos_to_idx):**
+
+- `scanDim_` MUST NOT be in the stick
+- Any number of other dimensions can be in the stick
+- Input and output MUST have the same stick layout
+- In SEN169_FP16, the index is exact up to 1024: `scanDim_` can have at most 1024 elements
+
+**Cumulative Scans (cumsum/cumprod/cummax/cummin):**
+
+- `scanDim_` MUST NOT be in the stick
+- Any number of other dimensions can be in the stick
+- Input and output MUST have the same stick layout
 
 ## LayerNorm and EXX2 Operations
 
@@ -195,7 +220,14 @@ the stick size MUST NOT be used.
 
 When an operation reduces across more than one dimension, **only one** of its
 reduction dimensions MAY be split across cores. There is no restriction on
-operations that reduce along a single dimension.
+operations that reduce along a single dimension, including
+`count_non_zero_round_up` and `count_non_zero_div_ceil`.
+
+### Scan Operations
+
+- In `topkindex`, `topkvalue`, `maskbyindex` and `keepbyindex`, the scanned
+  dimension MUST NOT be split across cores; k MAY be.
+- In `non_zero_pos_to_idx`, `cumsum`, `cumprod`, `cummax` and `cummin`, `scanDim_` MUST NOT be split across cores.
 
 ---
 
